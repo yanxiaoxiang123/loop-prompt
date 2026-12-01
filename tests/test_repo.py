@@ -53,14 +53,77 @@ class LoopPromptRepoTest(unittest.TestCase):
 
         for md_file in REPO_ROOT.rglob("*.md"):
             text = md_file.read_text(encoding="utf-8")
-            for target in re.findall(r"\[[^\]]+\]\(([^)#]+)\)", text):
-                if target.startswith(("http://", "https://", "mailto:")):
+            for target in re.findall(r"\[[^\]]+\]\(([^)]+)\)", text):
+                if target.startswith(("http://", "https://", "mailto:", "#")):
                     continue
-                resolved = (md_file.parent / target).resolve()
+                path = pathlib.Path(target.partition("#")[0])
+                self.assertFalse(path.is_absolute(), f"Expected relative link in {md_file}: {target}")
+                resolved = (md_file.parent / path).resolve()
                 self.assertTrue(
                     resolved.exists(),
                     f"Broken link {target!r} in {md_file.relative_to(REPO_ROOT)}",
                 )
+
+    def test_domain_skill_matching_in_both_flows(self) -> None:
+        planner = (SKILLS_DIR / "task-graph-planner/SKILL.md").read_text()
+        ban = next(line for line in planner.splitlines() if "禁止" in line and "递归指派" in line)
+        self.assertEqual(set(re.findall(r"`([\w-]+)`", ban)), EXPECTED_SKILLS)
+        self.assertIn("已装 Skill 列表", planner)
+        self.assertIn("严禁编造", planner)
+        self.assertRegex(planner, r"必读领域 Skill[^\n]*grill-me[^\n]*确认")
+
+        graph = (SKILLS_DIR / "task-graph-planner/references/graph-template.md").read_text()
+        section = graph.split("## 2. 子任务拆解清单", 1)[1].split("\n## ", 1)[0]
+        rows = [line.strip("|").split("|") for line in section.splitlines() if line.startswith("|")]
+        column = [cell.strip() for cell in rows[0]].index("必读领域 Skill")
+        self.assertGreater(len(rows), 2)
+        for row in rows[1:]:
+            self.assertEqual(len(row), len(rows[0]))
+            self.assertTrue(row[column].strip())
+
+        lock = (SKILLS_DIR / "context-state-lock/SKILL.md").read_text()
+        self.assertRegex(lock, r"轻量流跳过 N1[^\n]*已装 Skill 列表[^\n]*T1[^\n]*匹配")
+        self.assertRegex(lock, r"审规格[^\n]*T1 的必读领域 Skill[^\n]*确认")
+        self.assertRegex(lock, r"写入[^\n]*必读领域 Skill[^\n]*T1-plan\.md")
+        self.assertIn("必读领域 Skill", (REPO_ROOT / "README.md").read_text())
+
+    def test_domain_skill_plan_and_state_templates(self) -> None:
+        templates = (SKILLS_DIR / "context-state-lock/references/templates.md").read_text()
+        state, plan = templates.split("## 三、", 1)[1].split("## 四、", 1)
+        top = state.split("# 任务实时状态账本（STATE）", 1)[1].split("## 已拍板决策", 1)[0]
+        self.assertEqual(re.findall(r"^- \*\*(.+?)\*\*：", top, re.M),
+                         ["当前阶段", "当前子任务", "返工计数", "阻塞项"])
+        rows = [line for line in state.splitlines() if line.startswith("|")]
+        self.assertTrue(rows)
+        for row in rows:
+            self.assertEqual(len(row.strip("|").split("|")), 6, row)
+        self.assertNotIn("必读领域 Skill", state)
+        self.assertRegex(plan, r"(?m)^- \*\*必读领域 Skill\*\*：.*无")
+        self.assertRegex(plan, r"动手前必读[^\n]*SKILL\.md[^\n]*必需参考文件")
+
+    def test_domain_skill_dispatch_and_review(self) -> None:
+        orch = SKILLS_DIR / "loop-orchestrator"
+        orchestrator = (orch / "SKILL.md").read_text()
+        dispatch = orchestrator.split("## N4", 1)[1].split("## N5", 1)[0]
+        checklist = (orch / "references/orchestration-checklist.md").read_text()
+        for source, instructions in (("N4", dispatch), ("派发检查表", checklist)):
+            with self.subTest(source=source):
+                for term in ("必读领域 Skill", "点名", "SKILL.md", "必需参考文件", "关键规范",
+                             "找不到或无法读取", "立即停下", "主对话", "不得静默跳过", "补发", "安装"):
+                    self.assertIn(term, instructions)
+        self.assertIn("必读领域 Skill", orchestrator.split("## N6", 1)[1])
+
+        review_dir = SKILLS_DIR / "skeptic-review-loop"
+        review = (review_dir / "SKILL.md").read_text()
+        protocol = (review_dir / "references/review-protocol.md").read_text()
+        checks, repairs = protocol.split("## 四、《定点返工清单》", 1)
+        for instructions in (review, checks):
+            self.assertRegex(instructions, r"漏读[^\n]*重要或致命")
+            self.assertIn("必读领域 Skill", instructions)
+            self.assertIn("关键规范", instructions)
+        self.assertRegex(repairs, r"必读领域 Skill[^\n]*FINAL[^\n]*受影响文件[^\n]*SKILL\.md")
+        self.assertIn("遵守说明", repairs)
+        self.assertIn("领域规范", review.split("## 单独审核现有成品", 1)[1])
 
     def _run_runner(self, cwd: pathlib.Path, *args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
