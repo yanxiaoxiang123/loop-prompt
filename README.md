@@ -37,6 +37,63 @@ loop-prompt/
 
 ## 三、5 个 Skill 怎么配合
 
+### 工作流全景图（`N0` → `N6`）
+
+```mermaid
+flowchart TD
+    START(["收到任务\nloop-orchestrator 启动"]) --> ROUTE{"评估任务体量"}
+
+    ROUTE -->|"1-2步微调 / 简单问答"| SKIP(["直接完成并交付\n不走套件"])
+
+    ROUTE -->|"轻量流 / 标准全流"| N0["N0 · 对齐并建账本\nloop-orchestrator\n1. 一次一题问满 3 题\n2. 大白话复述目标、卡点与输出清单\n3. 用户确认后建 ./loops/task/STATE.md"]
+
+    N0 --> MODE{"标准全流 还是 轻量流?"}
+
+    MODE -->|"轻量流: N1 记 SKIPPED"| N2["N2 · 锁规格并写计划\ncontext-state-lock\n生成 spec.md 轻量流一并配 T1 必读领域 Skill"]
+    MODE -->|"标准全流"| N1["N1 · 拆图并配领域技能\ntask-graph-planner\n拆出 T1/T2... 调研前置 + 匹配必读领域 Skill\n写入 ./loops/task/graph.md"]
+
+    N1 --> N1_REVIEW{"用户 grill-me 审图\n是否通过?"}
+    N1_REVIEW -->|"不通过: 按意见微调"| N1
+    N1_REVIEW -->|"通过"| N2
+
+    N2 --> N2_REVIEW{"用户审 ./loops/task/spec.md\n是否审核通过?"}
+    N2_REVIEW -->|"不通过: 一次一题再问满 3 题重对齐"| N2
+    N2_REVIEW -->|"通过"| PLAN["为每个编号写出 ./loops/plan/T1..Tn-plan.md\n写入已确认的必读领域 Skill（无填 无）"]
+
+    PLAN --> N3["N3 · 搭硬校验闸门\nharness-gate-builder\n先锁 spec.md 哈希进 gates.json"]
+
+    PLAN --> HAS_RES{"是否有前置\n调研子任务?"}
+    HAS_RES -->|"有: 并行调研"| N4_RES["N4 · 派新子 Agent 只读调研\n点名必读领域 Skill, 读不到立即停报"]
+    N4_RES --> N5_RES["N5 · 主对话审核调研证据\n全部通过后冻结 facts.md 并补锁哈希"]
+    N5_RES --> UNLOCK["补全生产 T1..Tn-plan.md\n总控独立保存 --config-sha256 批准摘要"]
+
+    HAS_RES -->|"无"| UNLOCK
+    N3 --> UNLOCK
+
+    UNLOCK --> N4["N4 · 派新子 Agent 执行生产子任务\n仅喂最小上下文 + 点名必读领域 Skill\n先读 SKILL.md, 读不到立即停报"]
+
+    N4 --> N5["N5 · 主对话审核单任务\nskeptic-review-loop\n单项检查 + 适用单文件硬门禁\n对照 spec / facts / plan / 领域规范挑刺"]
+
+    N5 --> N5_OK{"硬检通过且高危=0?"}
+    N5_OK -->|"是"| NEXT_T{"全部 T 项\n都已通过?"}
+    N5_OK -->|"否: 检查刹车条件"| BRAKE_T{"连续2轮高危未减\n或已用尽额度?"}
+    BRAKE_T -->|"未触发（标准2轮 / 轻量1轮）"| FIX_T["记账后开《定点返工清单》\n退回该子 Agent 定点修改"]
+    FIX_T --> N5
+    BRAKE_T -->|"触发且末轮只读复审未过"| BLOCKED(["记 BLOCKED 停机\n交用户拍板"])
+
+    NEXT_T -->|"还有剩余 T 项"| N4
+    NEXT_T -->|"全部通过"| N6["N6 · 整包汇合终检 FINAL\n带批准摘要跑全量 gate_runner.py\n核对跨产物一致性与领域规范"]
+
+    N6 --> N6_OK{"全量门禁通过且\n整包高危=0?"}
+    N6_OK -->|"否且 FINAL 1/1 额度未用尽"| FIX_F["记账后派新子 Agent 定点修复 1 轮\n沿用受影响文件的必读领域 Skill"]
+    FIX_F --> N6
+    N6_OK -->|"否且额度用尽 / 末轮未过"| BLOCKED
+    N6_OK -->|"是"| FINAL_USER{"呈报用户终审\n是否认可当前版本?"}
+
+    FINAL_USER -->|"提新修改: 先改账本与规格重验"| N2
+    FINAL_USER -->|"明确通过"| DONE(["终检干净后 STATE.md 标 DONE"])
+```
+
 1. **从总控开始**。[loop-orchestrator](skills/loop-orchestrator/SKILL.md)
    - 简单问答或一两步即可验收的改动直接完成。
    - 轻量流跳过 N1 画图，保留 N0 三题与复述确认、N2 审规格和 T1 计划、N3 门禁、N4 独立执行、N5 主对话审核和 N6 终审。T1 与 FINAL 分别最多返工 1 轮。
